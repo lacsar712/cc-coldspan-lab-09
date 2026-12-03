@@ -10,27 +10,34 @@
   <div class="main-col">
     <header class="top-bar">
       <h1>放行证</h1>
-      <p class="page-desc">草案与正式分流；仅草案不得显示可发运</p>
+      <p class="page-desc">签发席：打开草案 → 签正式 → 证列表核草案是否还在 → 证详情对证号。草案与正式不并存。</p>
       <p id="session-banner" class="session-banner">加载会话…</p>
     </header>
     <div id="flash-bar" class="flash-bar hidden"></div>
     <section class="panel">
       <div class="panel-head">
-        <h2>当前数据</h2>
+        <h2>待签草案</h2>
         <button type="button" id="btn-refresh">刷新</button>
       </div>
-      <div id="data-table" class="table-host"></div>
+      <div id="draft-table" class="table-host"></div>
+      <p class="chain-note">草案角读 /api/releases/drafts；签正式后草案从主表消失并归档进冷链快照表。</p>
     </section>
     <section class="panel">
-      <h2>业务写入</h2>
+      <h2>证列表（正式集合 · 草案外）</h2>
+      <div id="cert-table" class="table-host"></div>
+      <pre id="cert-detail" class="summary-box">证详情：点上方「证详情」按证号对号。</pre>
+    </section>
+    <section class="panel">
+      <h2>业务写入（草案）</h2>
       <form id="action-form" class="action-form" data-write-only>
         <label>放行证号<input name="cert_no" type="text" required /></label>
         <label>箱号<input name="box_code" type="text" required /></label>
-        <label>证类（草案/正式）<input name="cert_kind" type="text" required /></label>
-        <label>状态（草案/正式/作废）<input name="status" type="text" required /></label>
+        <label>证类（草案）<input name="cert_kind" type="text" value="草案" required /></label>
+        <label>状态（草案）<input name="status" type="text" value="草案" required /></label>
         <label>作废原因<input name="void_reason" type="text" /></label>
-        <button type="submit" data-write-only>提交本页写入</button>
+        <button type="submit" data-write-only>提交草案</button>
       </form>
+      <p class="chain-note">正式证只能由草案经签发席落库，禁止在此直写正式。</p>
     </section>
     <section class="panel panel-secondary">
       <h2>本页汇总</h2>
@@ -38,9 +45,19 @@
       <p class="chain-note">主链：廊道 → 收货 → 绑仪 → 超温 → 扣留 → 放行 → 铅封 → 交班贯验</p>
     </section>
     <section class="panel panel-cross">
+      <h2>着色对账 · 影子旁路</h2>
+      <div class="cross-row">
+        <label>箱号<input id="recon-box" value="BOX-鹭冷柜06" /></label>
+        <label>页面声称<input id="recon-claimed" placeholder="正式 / 草案" /></label>
+        <button type="button" id="btn-recon">对账</button>
+      </div>
+      <pre id="recon-out" class="summary-box"></pre>
+      <p class="chain-note">颜色与库不一致即假绿；影子账读 release_cert_shadow，快照读 release_cert_snapshot。</p>
+    </section>
+    <section class="panel panel-cross">
       <h2>跨表联检读口</h2>
       <div class="cross-row">
-        <label>箱号<input id="cross-box" placeholder="例如 BOX-霜桥3" /></label>
+        <label>箱号<input id="cross-box" placeholder="例如 BOX-鹭冷柜06" /></label>
         <button type="button" id="btn-cross">联检</button>
       </div>
       <pre id="cross-box-out" class="summary-box"></pre>

@@ -31,6 +31,7 @@ def seed_data() -> None:
             ("BOX-霜桥3", "L-E3", "SKU-VAX-T", 60, "正式收货", None),
             ("BOX-冰港9", "L-A2", "SKU-VAX-9", 90, "正式收货", "LOG-9005"),
             ("BOX-寒汀2", "L-B5", "SKU-VAX-2", 50, "影收", None),
+            ("BOX-鹭冷柜06", "L-A2", "SKU-VAX-9", 70, "正式收货", "LOG-9006"),
         ]
         for i, (box, lane, sku, qty, st, logger) in enumerate(boxes, 1):
             conn.execute(
@@ -58,6 +59,16 @@ def seed_data() -> None:
         conn.execute(
             "INSERT INTO release_cert(cert_no, box_code, cert_kind, status, issued_at, void_reason, actor, created_at, updated_at) VALUES (?,?,?,?,?,?,?,?,?)",
             ("RC-FORM-01", "BOX-海岚01", "正式", "正式", ts, None, "seed", ts, ts),
+        )
+        # 鹭冷柜06：正式放行证已经签发，草案行还躺在库里 —— 两行并存的 bug 态。
+        # 左右两岗须把草案签成正式：草案作废归档，旧正式让位，库里只留被选的正式行。
+        conn.execute(
+            "INSERT INTO release_cert(cert_no, box_code, cert_kind, status, issued_at, void_reason, actor, created_at, updated_at) VALUES (?,?,?,?,?,?,?,?,?)",
+            ("RC-FORM-LU-06", "BOX-鹭冷柜06", "正式", "正式", ts, None, "seed", ts, ts),
+        )
+        conn.execute(
+            "INSERT INTO release_cert(cert_no, box_code, cert_kind, status, issued_at, void_reason, actor, created_at, updated_at) VALUES (?,?,?,?,?,?,?,?,?)",
+            ("RC-LU-06", "BOX-鹭冷柜06", "草案", "草案", None, None, "seed", ts, ts),
         )
         conn.execute(
             "INSERT INTO route_seal(seal_no, box_code, route_seg, status, sealed_at, broken_at, actor, created_at, updated_at) VALUES (?,?,?,?,?,?,?,?,?)",

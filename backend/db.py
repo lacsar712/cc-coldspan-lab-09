@@ -9,8 +9,13 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Iterator
 
-DATA_DIR = Path(os.environ.get("COLDSPAN_DATA", "/data"))
-DB_PATH = DATA_DIR / "coldspan.sqlite3"
+def data_dir() -> Path:
+    """每次调用读取 COLDSPAN_DATA，便于测试按用例换库。"""
+    return Path(os.environ.get("COLDSPAN_DATA", "/data"))
+
+
+def db_path() -> Path:
+    return data_dir() / "coldspan.sqlite3"
 
 SCHEMA_SQL = """
 CREATE TABLE IF NOT EXISTS lane_zone (
@@ -121,6 +126,36 @@ CREATE TABLE IF NOT EXISTS audit_trail (
     actor TEXT NOT NULL,
     created_at TEXT NOT NULL
 );
+
+-- 冷链快照表：签发正式时，作废草案键连同指纹一并吞入此档，旋即拒回刷。
+CREATE TABLE IF NOT EXISTS release_cert_snapshot (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    cert_no TEXT NOT NULL UNIQUE,
+    box_code TEXT NOT NULL,
+    cert_kind TEXT NOT NULL,
+    status TEXT NOT NULL DEFAULT '作废',
+    superseded_by TEXT,
+    fingerprint TEXT NOT NULL,
+    void_reason TEXT,
+    actor TEXT NOT NULL,
+    archived_at TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+
+-- 中转旁路账册：草案残留影子按指纹双写两轨，供签发册对账（草案角）。
+CREATE TABLE IF NOT EXISTS release_cert_shadow (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    cert_no TEXT NOT NULL,
+    box_code TEXT NOT NULL,
+    status TEXT NOT NULL DEFAULT '草案',
+    fingerprint TEXT NOT NULL,
+    track TEXT NOT NULL,
+    superseded_by TEXT,
+    actor TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
 """
 
 BUSINESS_TABLES = (
@@ -134,14 +169,20 @@ BUSINESS_TABLES = (
     "handoff_survey",
 )
 
+# 影子/快照档：只读联检可见，但不算八页主表计数。
+SHADOW_TABLES = (
+    "release_cert_snapshot",
+    "release_cert_shadow",
+)
+
 
 def now_iso() -> str:
     return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
 def ensure_db() -> None:
-    DATA_DIR.mkdir(parents=True, exist_ok=True)
-    with sqlite3.connect(DB_PATH) as conn:
+    data_dir().mkdir(parents=True, exist_ok=True)
+    with sqlite3.connect(db_path()) as conn:
         conn.executescript(SCHEMA_SQL)
         conn.commit()
 
@@ -149,10 +190,27 @@ def ensure_db() -> None:
 @contextmanager
 def connect() -> Iterator[sqlite3.Connection]:
     ensure_db()
-    conn = sqlite3.connect(DB_PATH)
+    conn = sqlite3.connect(db_path())
     conn.row_factory = sqlite3.Row
     try:
         yield conn
+    finally:
+        conn.close()
+
+
+@contextmanager
+def transaction() -> Iterator[sqlite3.Connection]:
+    """显式写事务：BEGIN IMMEDIATE 抢写锁，同事务双写联查，异常整体回滚。"""
+    ensure_db()
+    conn = sqlite3.connect(db_path(), timeout=30, isolation_level=None)
+    conn.row_factory = sqlite3.Row
+    try:
+        conn.execute("BEGIN IMMEDIATE")
+        yield conn
+        conn.execute("COMMIT")
+    except BaseException:
+        conn.execute("ROLLBACK")
+        raise
     finally:
         conn.close()
 
@@ -167,7 +225,7 @@ def audit(entity: str, entity_id: int | None, action: str, detail: str, actor: s
 
 
 def count_table(table: str) -> int:
-    if table not in BUSINESS_TABLES and table != "audit_trail":
+    if table not in BUSINESS_TABLES and table not in SHADOW_TABLES and table != "audit_trail":
         raise ValueError(f"拒绝查询未知表 {table}")
     with connect() as conn:
         return int(conn.execute(f"SELECT COUNT(*) AS c FROM {table}").fetchone()["c"])
@@ -204,10 +262,32 @@ def fetch_by_box(table: str, box_code: str, limit: int = 20) -> list[dict[str, A
     return [dict(r) for r in rows]
 
 
+HEALTH_COUNT_ALIASES = {
+    "lanes": "lane_zone",
+    "intake": "intake_lot",
+    "loggers": "logger_bind",
+    "excursions": "excursion",
+    "holds": "hold_box",
+    "releases": "release_cert",
+    "seals": "route_seal",
+    "surveys": "handoff_survey",
+}
+
+
+def snapshot_payload(table: str) -> list[dict[str, Any]]:
+    """冷链快照：按业务表整表只读拷贝，供签字前后对账。"""
+    if table not in BUSINESS_TABLES:
+        raise ValueError(f"拒绝快照未知表 {table}")
+    with connect() as conn:
+        rows = conn.execute(f"SELECT * FROM {table} ORDER BY id").fetchall()
+    return [dict(r) for r in rows]
+
+
 def health_snapshot() -> dict[str, Any]:
     return {
-        "db_path": str(DB_PATH),
-        "counts": {t: count_table(t) for t in BUSINESS_TABLES},
+        "db_path": str(db_path()),
+        "counts": {short: count_table(table) for short, table in HEALTH_COUNT_ALIASES.items()},
+        "shadow_counts": {t: count_table(t) for t in SHADOW_TABLES},
         "audit": count_table("audit_trail"),
         "generated_at": now_iso(),
     }

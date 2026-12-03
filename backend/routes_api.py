@@ -115,12 +115,69 @@ async def api_linkage_evaluate(request: Request, data: dict[str, Any]) -> dict[s
     }
 
 
+@get("/api/releases/drafts")
+async def api_release_drafts(request: Request) -> dict[str, Any]:
+    """草案角：签发席打开草案用；签发成功后主表即不再返回该草案。"""
+    _user(request)
+    return {"items": release_svc.list_drafts()}
+
+
+@post("/api/releases/{item_id:int}/issue")
+async def api_release_issue(request: Request, item_id: int) -> dict[str, Any]:
+    """签发席：草案作废并落正式。证号锁按证号串行化，两岗同号只成一张。"""
+    u = _require_write(request)
+    draft = release_svc.get_item(item_id)
+    if not draft:
+        raise HTTPException(status_code=404, detail="草案不存在")
+    try:
+        with logger_svc.acquire_cert_no_lock(str(draft["cert_no"])):
+            item = release_svc.issue_formal(item_id, u["username"])
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e)) from e
+    return {"item": item}
+
+
+@get("/api/releases/{item_id:int}/reconcile")
+async def api_release_reconcile(request: Request, item_id: int) -> dict[str, Any]:
+    """着色对账：声称颜色 vs 库内状态，附影子旁路账册联查。"""
+    _user(request)
+    item = release_svc.get_item(item_id) or release_svc.get_snapshot_by_id(item_id)
+    if not item:
+        raise HTTPException(status_code=404, detail="记录不存在")
+    box = str(item["box_code"])
+    return {
+        "colors": survey_svc.reconcile_release_colors(box, claimed_status=str(item["status"])),
+        "ledger": survey_svc.reconcile_shadow_ledger(box),
+        "snapshot": release_svc.get_snapshot(str(item["cert_no"])),
+    }
+
+
+@get("/api/releases/snapshot/{cert_no:str}")
+async def api_release_snapshot(request: Request, cert_no: str) -> dict[str, Any]:
+    """冷链快照表：按证号查作废归档；正式证按同证号对号。"""
+    _user(request)
+    snap = release_svc.get_snapshot(cert_no)
+    if not snap:
+        raise HTTPException(status_code=404, detail="快照不存在")
+    return {"snapshot": snap}
+
+
+@get("/api/releases/reconcile/{box_code:str}")
+async def api_release_reconcile_box(request: Request, box_code: str) -> dict[str, Any]:
+    """按箱着色对账：页面声称正式/草案 vs 库内 status，附影子旁路账册联查。"""
+    _user(request)
+    claimed = str(request.query_params.get("claimed") or "")
+    return {
+        "colors": survey_svc.reconcile_release_colors(box_code, claimed_status=claimed),
+        "ledger": survey_svc.reconcile_shadow_ledger(box_code),
+    }
+
+
 def _bind_crud(svc: Any, prefix: str, tag: str) -> list[Callable[..., Any]]:
     @get(prefix, name=f"list_{tag}")
     async def list_items(request: Request) -> dict[str, Any]:
         _user(request)
         return {"items": svc.list_items(), "page": svc.describe_for_page()}
-
     @get(prefix + "/summary", name=f"summary_{tag}")
     async def summary(request: Request) -> dict[str, Any]:
         _user(request)
@@ -178,6 +235,11 @@ API_HANDLERS: list[Any] = [
     api_policy,
     api_health,
     api_linkage_evaluate,
+    api_release_drafts,
+    api_release_issue,
+    api_release_reconcile,
+    api_release_snapshot,
+    api_release_reconcile_box,
     *_bind_crud(lane_svc, "/api/lanes", "lanes"),
     *_bind_crud(intake_svc, "/api/intake", "intake"),
     *_bind_crud(logger_svc, "/api/loggers", "loggers"),

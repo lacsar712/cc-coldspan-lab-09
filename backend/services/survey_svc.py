@@ -91,7 +91,103 @@ def summarize() -> dict[str, Any]:
 
 
 def assert_business_note() -> str:
-    return "交班贯验写口归属本服务；跨表联检须显式调用邻服务，禁止单点冒充齐套。"
+    return "交班贯验写口归属本服务；放行着色只认库内 status，禁止只改颜色；跨表联检须显式调用邻服务。"
+
+
+def reconcile_release_colors(box_code: str, claimed_status: str | None = None) -> dict[str, Any]:
+    """着色对账：页面声称的颜色必须对得上 release_cert 库内状态。
+
+    只读，不写库。页面若把草案涂成正式绿而库里仍是草案，即判假绿。
+    """
+    with connect() as conn:
+        formal = conn.execute(
+            "SELECT cert_no FROM release_cert WHERE box_code=? AND status='正式' ORDER BY id",
+            (box_code,),
+        ).fetchall()
+        draft = conn.execute(
+            "SELECT cert_no FROM release_cert WHERE box_code=? AND status='草案' ORDER BY id",
+            (box_code,),
+        ).fetchall()
+        shadow_draft = conn.execute(
+            "SELECT cert_no FROM release_cert_shadow WHERE box_code=? AND status='草案'"
+            " AND (superseded_by IS NULL OR superseded_by='')",
+            (box_code,),
+        ).fetchall()
+
+    formal_nos = [str(r["cert_no"]) for r in formal]
+    draft_count = len(draft)
+    claimed = str(claimed_status or "").strip()
+
+    false_green = False
+    reasons: list[str] = []
+    if claimed == "正式" and not formal_nos:
+        false_green = True
+        reasons.append("页面声称正式，但库内无正式证")
+    if claimed == "正式" and draft_count:
+        # 草案还赖在主表：页面把它涂成正式绿，是只改颜色不改库。
+        false_green = True
+        reasons.append("页面声称正式，但库内仍有草案")
+    if claimed == "草案" and formal_nos:
+        false_green = True
+        reasons.append("页面声称草案，但库内已有正式证")
+    if draft_count and formal_nos:
+        false_green = True
+        reasons.append("库内草案与正式两行并存，列表不得涂色充数")
+    if shadow_draft:
+        false_green = True
+        reasons.append("旁路账册仍有未盖草案影子，页面不得读绿")
+
+    live_status = "正式" if formal_nos else ("草案" if draft_count else "无")
+    consistent = (not false_green) and (claimed == live_status if claimed else True)
+
+    return {
+        "box_code": box_code,
+        "claimed_status": claimed,
+        "live_status": live_status,
+        "formal_count": len(formal_nos),
+        "draft_count": draft_count,
+        "formal_cert_nos": formal_nos,
+        "draining_draft": bool(draft_count),
+        "false_green": false_green,
+        "consistent": consistent,
+        "reasons": reasons,
+        "note": "颜色只作显示；对账以 release_cert 库内 status 为准，禁止只改颜色。",
+    }
+
+
+def reconcile_shadow_ledger(box_code: str) -> dict[str, Any]:
+    """同事务双写联查影子对账：主表正式集合与旁路账册草案角互斥覆盖。"""
+    with connect() as conn:
+        main = conn.execute(
+            "SELECT cert_no, status FROM release_cert WHERE box_code=? ORDER BY id",
+            (box_code,),
+        ).fetchall()
+        shadow = conn.execute(
+            "SELECT cert_no, status, superseded_by FROM release_cert_shadow"
+            " WHERE box_code=? ORDER BY id",
+            (box_code,),
+        ).fetchall()
+
+    main_nos = {str(r["cert_no"]) for r in main}
+    shadow_draft_live = {
+        str(r["cert_no"])
+        for r in shadow
+        if str(r["status"]) == "草案"
+        and not str(r["superseded_by"] or "").strip()
+    }
+    # 冲突 = 仍未盖的草案影子却仍留在主表（影子重复上主表）。
+    overlap = sorted(main_nos & shadow_draft_live)
+
+    return {
+        "box_code": box_code,
+        "main_count": len(main),
+        "shadow_count": len(shadow),
+        "main_cert_nos": sorted(main_nos),
+        "shadow_cert_nos": sorted({str(r["cert_no"]) for r in shadow}),
+        "overlap": overlap,
+        "consistent": not overlap,
+        "note": "旁路账册只认指纹覆盖；主表不得与未盖草案影子重叠。",
+    }
 
 
 def cross_check_notes(box_code: str) -> dict[str, Any]:

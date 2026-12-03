@@ -46,7 +46,7 @@ def test_policy_and_status_update(tmp_path, monkeypatch):
     item = release_svc.create_item(
         {
             "cert_no": "RC-TEST-99",
-            "box_code": "BOX-海岚01",
+            "box_code": "BOX-冰港9",
             "cert_kind": "草案",
             "status": "草案",
         },

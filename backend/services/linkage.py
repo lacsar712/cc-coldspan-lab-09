@@ -106,11 +106,42 @@ def formal_release_exists(box_code: str) -> bool:
     return r is not None
 
 
+def formal_release_count(box_code: str) -> int:
+    """同箱正式证计数：签发席验收要求一张，>1 即争用失败。"""
+    with connect() as conn:
+        return int(
+            conn.execute(
+                "SELECT COUNT(*) AS c FROM release_cert WHERE box_code=? AND status=?",
+                (box_code, "正式"),
+            ).fetchone()["c"]
+        )
+
+
+def cert_no_formal_count(cert_no: str) -> int:
+    """同证号正式计数：同一证号不得落第二张正式。"""
+    with connect() as conn:
+        return int(
+            conn.execute(
+                "SELECT COUNT(*) AS c FROM release_cert WHERE cert_no=? AND status=?",
+                (cert_no, "正式"),
+            ).fetchone()["c"]
+        )
+
+
 def draft_release_exists(box_code: str) -> bool:
     with connect() as conn:
         r = conn.execute(
             "SELECT id FROM release_cert WHERE box_code=? AND status=? LIMIT 1",
             (box_code, "草案"),
+        ).fetchone()
+    return r is not None
+
+
+def snapshot_archived(cert_no: str) -> bool:
+    with connect() as conn:
+        r = conn.execute(
+            "SELECT id FROM release_cert_snapshot WHERE cert_no=? AND status=? LIMIT 1",
+            (cert_no, "作废"),
         ).fetchone()
     return r is not None
 
@@ -150,6 +181,8 @@ def explain_blockers(box_code: str, lane_code: str | None = None) -> list[str]:
         reasons.append("无完好铅封，贯验齐套不足")
     if draft_release_exists(box_code) and not formal_release_exists(box_code):
         reasons.append("仅有草案放行证，页面不得显示正式可发运")
+    if formal_release_count(box_code) > 1:
+        reasons.append("同箱正式证不止一张，签发席齐套不成立")
     return reasons
 
 
@@ -198,6 +231,7 @@ def snapshot_box(box_code: str) -> dict[str, Any]:
         "seal_ok": has_intact_seal(box_code),
         "broken_seals": broken_seals(box_code),
         "formal_release": formal_release_exists(box_code),
+        "formal_release_count": formal_release_count(box_code),
         "draft_release": draft_release_exists(box_code),
         "blockers": explain_blockers(box_code),
         "handoff": handoff_readiness(box_code),

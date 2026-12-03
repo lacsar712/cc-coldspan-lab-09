@@ -2,9 +2,41 @@
 """冷链跨段 · 记录仪绑箱服务。"""
 from __future__ import annotations
 
-from typing import Any
+import threading
+from contextlib import contextmanager
+from typing import Any, Iterator
 
 from db import audit, connect, now_iso
+
+
+# 证号锁：同一证号的签发在进程内串行化；不同证号互不阻塞。
+_LOCK_GUARD = threading.Lock()
+_CERT_LOCKS: dict[str, threading.Lock] = {}
+
+
+def _lock_for(cert_no: str) -> threading.Lock:
+    key = str(cert_no or "").strip()
+    if not key:
+        raise ValueError("证号不能为空，无法取锁")
+    with _LOCK_GUARD:
+        lock = _CERT_LOCKS.get(key)
+        if lock is None:
+            lock = threading.Lock()
+            _CERT_LOCKS[key] = lock
+        return lock
+
+
+@contextmanager
+def acquire_cert_no_lock(cert_no: str) -> Iterator[None]:
+    """按证号取锁：两岗同证号同时签发时，只让一岗进入签发区。"""
+    lock = _lock_for(cert_no)
+    acquired = lock.acquire(timeout=30)
+    if not acquired:
+        raise ValueError(f"证号 {cert_no} 正被另一岗签发，请稍后重试")
+    try:
+        yield
+    finally:
+        lock.release()
 
 
 def _row(r: Any) -> dict[str, Any]:
